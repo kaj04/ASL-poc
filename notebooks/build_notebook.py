@@ -39,10 +39,20 @@ auth_url = f"https://x-access-token:{token}@github.com/{REPO}.git"
 
 def git(*args):
     r = subprocess.run(["git", *args], capture_output=True, text=True)
-    print((r.stdout + r.stderr).replace(token, "***").strip())
+    msg = (r.stdout + r.stderr).replace(token, "***").strip()
+    print(msg)
     if r.returncode:
-        raise RuntimeError("git failed")
+        hint = ""
+        if "not found" in msg or "Authentication" in msg or "403" in msg:
+            hint = ("\\nToken problem: fine-grained token with access to kaj04/ASL-poc only, "
+                    "Contents = Read-only, secret named GITHUB_TOKEN and enabled for this notebook.")
+        elif "resolve host" in msg:
+            hint = "\\nNo internet: Settings -> Internet on (the session restarts)."
+        raise RuntimeError("git failed: " + msg.splitlines()[-1] + hint)
 
+if os.path.isdir(DIR) and not os.path.isdir(f"{DIR}/.git"):
+    import shutil
+    shutil.rmtree(DIR)  # leftover of a failed clone
 if os.path.isdir(f"{DIR}/.git"):
     git("-C", DIR, "fetch", auth_url, "main")
     git("-C", DIR, "reset", "--hard", "FETCH_HEAD")
