@@ -80,11 +80,11 @@ cfg = Config(
     data_dir="/tmp/sleep-edf",           # raw EDF files (not saved with the notebook)
     cache_dir="/kaggle/working/cache",   # windows + embeddings, reused across runs in this session
     out_dir="/kaggle/working/results",
-    run_name="poc_v1",
+    run_name="poc_v2",                   # change it for every new run (results are published per run_name)
     n_subjects=20,                       # 20 subjects ~ 39 nights
     moment_size="large",                 # small | base | large
     context=0,                           # predictor sees the whole past of the night (60 = last 30 min only)
-    steps=3000,
+    steps=2000,
 )
 OUT = os.path.join(cfg.out_dir, cfg.run_name)
 cfg
@@ -163,9 +163,49 @@ plots.night_viewer(NIGHT, store[NIGHT], segments=res_c["segments"][NIGHT]).show(
 
 md("## Save results (summary.md + results.json + figures)")
 code("""
+import matplotlib.pyplot as plt
 out, text = run.save_outputs(cfg, res_a, res_b, res_c, hist, len(train), len(test))
+# static figures for every test night + the interactive viewer as HTML
+for n in test:
+    plt.close(plots.plot_night_static(n, store[n], OUT))
+    plt.close(plots.plot_segmentation(n, store[n], res_c["segments"][n], OUT))
+plots.night_viewer(NIGHT, store[NIGHT], segments=res_c["segments"][NIGHT]).write_html(f"{OUT}/night_viewer_{NIGHT}.html")
 print(text)
 print("saved in", out)
+""")
+
+md("""
+## Publish results to GitHub (branch `results`)
+Copies this run's folder to `runs/<run_name>/` on the `results` branch, so it can be analysed without copy-paste.
+Needs the token with **Contents: Read and write** (still limited to this repository).
+""")
+code("""
+import shutil
+RES = "/kaggle/working/ASL-poc-results"
+if os.path.isdir(RES) and not os.path.isdir(f"{RES}/.git"):
+    shutil.rmtree(RES)
+if os.path.isdir(f"{RES}/.git"):
+    git("-C", RES, "fetch", auth_url, "results")
+    git("-C", RES, "reset", "--hard", "FETCH_HEAD")
+else:
+    r = subprocess.run(["git", "clone", "--branch", "results", "--single-branch", auth_url, RES],
+                       capture_output=True, text=True)
+    if r.returncode:  # first time: create the results branch
+        shutil.rmtree(RES, ignore_errors=True)
+        git("clone", auth_url, RES)
+        git("-C", RES, "checkout", "--orphan", "results")
+        git("-C", RES, "rm", "-rf", "-q", ".")
+    git("-C", RES, "remote", "set-url", "origin", f"https://github.com/{REPO}.git")  # token not stored
+
+dst = f"{RES}/runs/{cfg.run_name}"
+shutil.rmtree(dst, ignore_errors=True)
+shutil.copytree(OUT, dst)
+git("-C", RES, "add", "-A")
+code_commit = subprocess.run(["git", "-C", DIR, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+git("-C", RES, "-c", "user.name=kaggle-run", "-c", "user.email=kaggle-run@users.noreply.github.com",
+    "commit", "-q", "--allow-empty", "-m", f"results {cfg.run_name} (code {code_commit})")
+git("-C", RES, "push", auth_url, "HEAD:results")
+print(f"published runs/{cfg.run_name} on branch 'results'")
 """)
 
 nb = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
