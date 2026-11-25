@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aslpoc"
+version = "0.1.0"
+description = "Proof of concept: surprise-driven memory for long time series (Sleep-EDF)"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scikit-learn",
+    "matplotlib",
+    "plotly",
+    "mne",
+    "torch",
+    "transformers",
+    "huggingface_hub",
+]
+# MOMENT is installed separately, from GitHub and WITHOUT its dependencies:
+# the PyPI wheel pins numpy==1.25.2, torch~=2.0, transformers==4.33.3 and would
+# downgrade Kaggle's environment. See README.
+
+[tool.setuptools]
+packages = ["aslpoc"]
