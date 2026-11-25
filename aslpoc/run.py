@@ -41,7 +41,7 @@ def step_latents(cfg, train, test):
 def step_predictor(cfg, store, train, test):
     from .predictor import train_predictor, surprise, persistence
     dev = get_device(cfg)
-    min_len = cfg.context + 2
+    min_len = (cfg.context or 0) + 2
     tr = [store[n]["z"] for n in train if len(store[n]["z"]) >= min_len]
     va = [store[n]["z"] for n in test if len(store[n]["z"]) >= min_len]
     model, hist = train_predictor(cfg, tr, va, dev)
@@ -73,7 +73,7 @@ def summary_text(cfg, res_a, res_b, res_c, n_train, n_test):
         f"# ASL-poc: does surprise tell what to keep and when to merge?",
         "",
         f"Encoder: {cfg.encoder} {cfg.moment_size if cfg.encoder == 'moment' else ''} | channel {cfg.channel} | "
-        f"{n_train} train / {n_test} test nights (split by subject) | context {cfg.context} windows",
+        f"{n_train} train / {n_test} test nights (split by subject) | context {'whole night' if cfg.context <= 0 else str(cfg.context) + ' windows'}",
         "",
         "## A. Surprise at stage changes",
         f"- AUROC stage change vs stable window: surprise {sa['auroc_all']:.3f}, persistence {pa['auroc_all']:.3f} "
@@ -156,7 +156,7 @@ def parse_args(argv=None):
     p.add_argument("--batch-size", type=int, default=c.batch_size)
     p.add_argument("--no-scale", action="store_true", help="do not append log amplitude to MOMENT embeddings")
     p.add_argument("--pca-dim", type=int, default=c.pca_dim)
-    p.add_argument("--context", type=int, default=c.context)
+    p.add_argument("--context", type=int, default=c.context, help="0 = whole past of the night; N = last N windows")
     p.add_argument("--steps", type=int, default=c.steps)
     p.add_argument("--seed", type=int, default=c.seed)
     p.add_argument("--device", default=None)

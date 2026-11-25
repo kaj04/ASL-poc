@@ -36,23 +36,66 @@ class LatentSpace:
         return float(self.pca.explained_variance_ratio_.sum())
 
 
+def sinusoidal(L, d, device):
+    pos = torch.arange(L, device=device, dtype=torch.float32)[:, None]
+    i = torch.arange(0, d, 2, device=device, dtype=torch.float32)
+    ang = pos / (10000 ** (i / d))
+    pe = torch.zeros(L, d, device=device)
+    pe[:, 0::2], pe[:, 1::2] = torch.sin(ang), torch.cos(ang)
+    return pe
+
+
 class Predictor(nn.Module):
-    def __init__(self, dim, d_model=128, n_layers=4, n_heads=4, context=60, dropout=0.1):
+    """Causal transformer: the output at position i predicts the latent at position i+1.
+
+    Positions use a sinusoidal encoding, so any length works: with context = 0 the
+    predictor reads the whole past of the night (position = windows since start).
+    """
+
+    def __init__(self, dim, d_model=128, n_layers=4, n_heads=4, dropout=0.1):
         super().__init__()
         self.inp = nn.Linear(dim, d_model)
-        self.pos = nn.Parameter(torch.zeros(1, context, d_model))
         layer = nn.TransformerEncoderLayer(d_model, n_heads, 4 * d_model, dropout, batch_first=True, norm_first=True)
         self.body = nn.TransformerEncoder(layer, n_layers)
         self.out = nn.Sequential(nn.LayerNorm(d_model), nn.Linear(d_model, dim))
-        self.context = context
+        self.d_model = d_model
 
-    def forward(self, x, pad_mask=None):
-        """x: (B, L, dim) with L <= context. Output at position i predicts element i+1."""
+    def forward(self, x):
         L = x.shape[1]
-        h = self.inp(x) + self.pos[:, -L:]
+        h = self.inp(x) + sinusoidal(L, self.d_model, x.device)
         causal = torch.triu(torch.ones(L, L, dtype=torch.bool, device=x.device), 1)
-        h = self.body(h, mask=causal, src_key_padding_mask=pad_mask)
-        return self.out(h)
+        return self.out(self.body(h, mask=causal))
+
+
+def _batch(seqs, n, context, rng, device):
+    """Training batch and loss mask.
+
+    context > 0: random crops of context+1 windows.
+    context = 0: whole nights from their start, padded at the END (causal attention
+    never looks forward, so padding cannot affect real positions; it is masked in the loss).
+    """
+    if context > 0:
+        L = context + 1
+        out = []
+        for _ in range(n):
+            z = seqs[rng.integers(len(seqs))]
+            s = rng.integers(0, len(z) - L + 1)
+            out.append(z[s:s + L])
+        x = torch.from_numpy(np.stack(out)).to(device)
+        return x, torch.ones(x.shape[0], x.shape[1] - 1, device=device)
+    picks = [seqs[i] for i in rng.integers(0, len(seqs), n)]
+    T = max(len(z) for z in picks)
+    x = np.zeros((n, T, picks[0].shape[1]), dtype=np.float32)
+    m = np.zeros((n, T - 1), dtype=np.float32)
+    for i, z in enumerate(picks):
+        x[i, :len(z)] = z
+        m[i, :len(z) - 1] = 1
+    return torch.from_numpy(x).to(device), torch.from_numpy(m).to(device)
+
+
+def _loss(model, x, m):
+    err = ((model(x[:, :-1]) - x[:, 1:]) ** 2).mean(-1)
+    return (err * m).sum() / m.sum()
 
 
 def train_predictor(cfg, train_z, val_z, device, log_every=100):
@@ -60,24 +103,17 @@ def train_predictor(cfg, train_z, val_z, device, log_every=100):
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
     dim = train_z[0].shape[1]
-    model = Predictor(dim, cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.context, cfg.dropout).to(device)
+    model = Predictor(dim, cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.dropout).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, cfg.steps)
-    L = cfg.context + 1
-
-    def batch(seqs, n):
-        out = []
-        for _ in range(n):
-            z = seqs[rng.integers(len(seqs))]
-            s = rng.integers(0, len(z) - L + 1)
-            out.append(z[s:s + L])
-        return torch.from_numpy(np.stack(out)).to(device)
+    n_batch = cfg.train_batch if cfg.context > 0 else cfg.nights_per_batch
+    n_val = 256 if cfg.context > 0 else len(val_z)
 
     hist = {"step": [], "train": [], "val": []}
     for step in range(1, cfg.steps + 1):
         model.train()
-        b = batch(train_z, cfg.train_batch)
-        loss = ((model(b[:, :-1]) - b[:, 1:]) ** 2).mean()
+        x, m = _batch(train_z, n_batch, cfg.context, rng, device)
+        loss = _loss(model, x, m)
         opt.zero_grad()
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -86,8 +122,7 @@ def train_predictor(cfg, train_z, val_z, device, log_every=100):
         if step % log_every == 0 or step == cfg.steps:
             model.eval()
             with torch.no_grad():
-                vb = batch(val_z, 256)
-                vl = ((model(vb[:, :-1]) - vb[:, 1:]) ** 2).mean().item()
+                vl = _loss(model, *_batch(val_z, n_val, cfg.context, rng, device)).item()
             hist["step"].append(step)
             hist["train"].append(loss.item())
             hist["val"].append(vl)
@@ -103,6 +138,10 @@ def surprise(model, z, context, device, batch_size=512):
     T, dim = z.shape
     s = np.full(T, np.nan, dtype=np.float32)
     zt = torch.from_numpy(z).to(device)
+    if context <= 0:  # whole past: one causal pass over the night
+        pred = model(zt[None])[0]
+        s[1:] = ((pred[:-1] - zt[1:]) ** 2).mean(1).cpu().numpy()
+        return s
     # Windows near the start have less than `context` history: the missing part is
     # filled by repeating the first window (edge padding). This avoids attention
     # padding masks, which combined with the causal mask can produce NaNs.

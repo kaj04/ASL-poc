@@ -83,7 +83,7 @@ cfg = Config(
     run_name="poc_v1",
     n_subjects=20,                       # 20 subjects ~ 39 nights
     moment_size="large",                 # small | base | large
-    context=60,                          # predictor sees the last 30 min
+    context=0,                           # predictor sees the whole past of the night (60 = last 30 min only)
     steps=3000,
 )
 OUT = os.path.join(cfg.out_dir, cfg.run_name)

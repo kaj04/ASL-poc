@@ -35,8 +35,73 @@ def subject_of(nid):
     return int(nid[3:5])
 
 
-def fetch(n_subjects, data_dir):
-    """Download (or reuse) the first n_subjects of Sleep-EDF sleep-cassette, both nights."""
+S3 = "https://physionet-open.s3.amazonaws.com"
+S3_PREFIX = "sleep-edfx/1.0.0/sleep-cassette/"
+
+
+def fetch(n_subjects, data_dir, workers=8):
+    """Download (or reuse) the first n_subjects of Sleep-EDF sleep-cassette, both nights.
+
+    Uses PhysioNet's official AWS mirror with parallel downloads (much faster than
+    physionet.org); falls back to MNE's downloader if the mirror is unreachable.
+    """
+    try:
+        return fetch_s3(n_subjects, data_dir, workers)
+    except Exception as e:
+        print(f"[data] S3 mirror failed ({e}); falling back to physionet.org via MNE (slow)")
+        return fetch_mne(n_subjects, data_dir)
+
+
+def fetch_s3(n_subjects, data_dir, workers=8):
+    import re
+    import time
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    os.makedirs(data_dir, exist_ok=True)
+    listing = urllib.request.urlopen(f"{S3}/?list-type=2&prefix={S3_PREFIX}", timeout=60).read().decode()
+    files = dict(re.findall(r"<Key>([^<]+)</Key>.*?<Size>(\d+)</Size>", listing))
+    nights = {}
+    for key, size in files.items():
+        name = os.path.basename(key)
+        if not name.endswith(".edf") or subject_of(name[:6]) >= n_subjects:
+            continue
+        kind = "psg" if name.endswith("-PSG.edf") else "hyp"
+        nights.setdefault(name[:6], {})[kind] = (key, int(size))
+
+    todo = []
+    for nid, d in nights.items():
+        for key, size in d.values():
+            path = os.path.join(data_dir, os.path.basename(key))
+            if not (os.path.exists(path) and os.path.getsize(path) == size):
+                todo.append((key, path))
+
+    def get(item):
+        key, path = item
+        for attempt in range(3):
+            try:
+                urllib.request.urlretrieve(f"{S3}/{key}", path + ".part")
+                os.replace(path + ".part", path)
+                return
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(2)
+
+    t0 = time.time()
+    if todo:
+        print(f"[data] downloading {len(todo)} files from the PhysioNet AWS mirror ({workers} in parallel)")
+        with ThreadPoolExecutor(workers) as ex:
+            list(ex.map(get, todo))
+        print(f"[data] download done in {time.time() - t0:.0f} s")
+    pairs = []
+    for nid, d in sorted(nights.items()):
+        if "psg" in d and "hyp" in d:
+            pairs.append((os.path.join(data_dir, os.path.basename(d["psg"][0])),
+                          os.path.join(data_dir, os.path.basename(d["hyp"][0]))))
+    return pairs
+
+
+def fetch_mne(n_subjects, data_dir):
     from mne.datasets.sleep_physionet.age import fetch_data
     os.makedirs(data_dir, exist_ok=True)
     subjects = list(range(n_subjects))

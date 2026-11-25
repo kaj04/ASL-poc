@@ -32,7 +32,8 @@ class Config:
     pca_dim: int = 64                    # whitened PCA, fitted on training nights only
 
     # JEPA-style predictor
-    context: int = 60                    # windows of context (60 x 30 s = 30 min)
+    context: int = 0                     # 0 = whole past of the night; N > 0 = last N windows only (60 = 30 min)
+    nights_per_batch: int = 8            # training batch when context = 0 (whole nights)
     d_model: int = 128
     n_layers: int = 4
     n_heads: int = 4
