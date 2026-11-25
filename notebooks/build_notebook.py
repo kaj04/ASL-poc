@@ -115,10 +115,10 @@ If surprise does not beat it, the predictor's context adds nothing.
 """)
 code("""
 te = {n: store[n] for n in test}
-res_a = ex.experiment_a(te, cfg.peri_window)
+res_a = ex.experiment_a(te, cfg.peri_window, cfg.major_stable)
 plots.plot_peri_event(res_a, OUT)
 plots.plot_auroc(res_a, OUT);
-print({k: round(res_a[k]["auroc_all"], 3) for k in ("surprise", "persistence")})
+print({k: (round(res_a[k]["auroc_all"], 3), round(res_a[k]["auroc_major"], 3)) for k in res_a["scores"]})  # (all, major)
 """)
 code("""
 # Interactive: pick any test night

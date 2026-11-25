@@ -29,7 +29,8 @@ class Config:
     add_scale: bool = True               # MOMENT normalizes every input (RevIN): re-attach log amplitude
 
     # latent space for prediction
-    pca_dim: int = 64                    # whitened PCA, fitted on training nights only
+    pca_dim: int = 32                    # PCA, fitted on training nights only
+    whiten: bool = False                 # whitening gives noise dims the same weight as signal dims (v1 problem)
 
     # JEPA-style predictor
     context: int = 0                     # 0 = whole past of the night; N > 0 = last N windows only (60 = 30 min)
@@ -38,15 +39,17 @@ class Config:
     n_layers: int = 4
     n_heads: int = 4
     dropout: float = 0.1
-    steps: int = 3000
+    steps: int = 2000                    # the best validation checkpoint is kept (early stopping)
     lr: float = 3e-4
     train_batch: int = 64
 
     # experiments
     budgets: List[float] = field(default_factory=lambda: [0.01, 0.02, 0.05, 0.1, 0.2, 0.3])
     peri_window: int = 10                # windows before/after each transition in the peri-event plot
+    rel_window: int = 20                 # relative score = score - median of the previous N windows (20 = 10 min)
+    major_stable: int = 6                # a "major" change has >= N stable windows before and after (6 = 3 min)
     boundary_tol: int = 1                # tolerance (windows) when matching boundaries
-    mdl_bits_per_dim: List[int] = field(default_factory=lambda: [2, 4, 8, 16])
+    mdl_bits_per_dim: List[int] = field(default_factory=lambda: [1, 2, 4, 8, 16])
     mdl_default_bits: int = 8            # coding precision used for the headline numbers
 
     seed: int = 0

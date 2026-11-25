@@ -16,20 +16,29 @@ from sklearn.preprocessing import StandardScaler
 
 
 class LatentSpace:
-    """Standardize, then whitened PCA, fitted on training nights only."""
+    """Standardize, then PCA (optionally whitened), fitted on training nights only.
 
-    def __init__(self, dim, seed=0):
+    Without whitening the leading components keep their larger variance, so
+    distances are dominated by the main structure rather than by noise dims.
+    The result is scaled to unit average variance per dim, so losses stay comparable.
+    """
+
+    def __init__(self, dim, seed=0, whiten=False):
         self.scaler = StandardScaler()
-        self.pca = PCA(n_components=dim, whiten=True, random_state=seed)
+        self.pca = PCA(n_components=dim, whiten=whiten, random_state=seed)
+        self.whiten = whiten
+        self.scale = 1.0
 
     def fit(self, embs):
         x = np.concatenate(embs)
         self.pca.n_components = min(self.pca.n_components, x.shape[1])
-        self.pca.fit(self.scaler.fit_transform(x))
+        y = self.pca.fit_transform(self.scaler.fit_transform(x))
+        if not self.whiten:
+            self.scale = float(np.sqrt((y ** 2).mean()))
         return self
 
     def __call__(self, emb):
-        return self.pca.transform(self.scaler.transform(emb)).astype(np.float32)
+        return (self.pca.transform(self.scaler.transform(emb)) / self.scale).astype(np.float32)
 
     @property
     def explained(self):
@@ -109,7 +118,14 @@ def train_predictor(cfg, train_z, val_z, device, log_every=100):
     n_batch = cfg.train_batch if cfg.context > 0 else cfg.nights_per_batch
     n_val = 256 if cfg.context > 0 else len(val_z)
 
-    hist = {"step": [], "train": [], "val": []}
+    # reference errors on the validation nights: predicting the mean latent, or the previous window
+    vz = np.concatenate([z[1:] for z in val_z])
+    vprev = np.concatenate([z[:-1] for z in val_z])
+    mean_z = np.concatenate(train_z).mean(0)
+    hist = {"step": [], "train": [], "val": [],
+            "ref_mean": float(((vz - mean_z) ** 2).mean()),
+            "ref_previous": float(((vz - vprev) ** 2).mean())}
+    best, best_state = np.inf, None
     for step in range(1, cfg.steps + 1):
         model.train()
         x, m = _batch(train_z, n_batch, cfg.context, rng, device)
@@ -126,8 +142,16 @@ def train_predictor(cfg, train_z, val_z, device, log_every=100):
             hist["step"].append(step)
             hist["train"].append(loss.item())
             hist["val"].append(vl)
+            if vl < best:  # early stopping: keep the best validation checkpoint
+                best = vl
+                best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+                hist["best_step"] = step
             if step % (log_every * 5) == 0 or step == cfg.steps:
                 print(f"[predictor] step {step}: train {loss.item():.4f}  val {vl:.4f}")
+    model.load_state_dict(best_state)
+    hist["best_val"] = float(best)
+    print(f"[predictor] best validation {best:.4f} at step {hist['best_step']} | "
+          f"predict-mean {hist['ref_mean']:.4f} | predict-previous {hist['ref_previous']:.4f}")
     return model, hist
 
 
@@ -155,6 +179,18 @@ def surprise(model, z, context, device, batch_size=512):
         pred = model(x)[:, -1]
         s[ts] = ((pred - zt[ts]) ** 2).mean(1).cpu().numpy()
     return s
+
+
+def relative(s, window):
+    """Score minus the median of the previous `window` windows (causal): removes the
+    stage-dependent level and keeps the local jump."""
+    out = np.full_like(s, np.nan)
+    for t in range(1, len(s)):
+        past = s[max(1, t - window):t]
+        past = past[np.isfinite(past)]
+        if len(past) and np.isfinite(s[t]):
+            out[t] = s[t] - np.median(past)
+    return out
 
 
 def persistence(z):

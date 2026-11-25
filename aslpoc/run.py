@@ -29,8 +29,8 @@ def step_data(cfg):
 def step_latents(cfg, train, test):
     from .predictor import LatentSpace
     embs = encode.encode_all(cfg, train + test)
-    space = LatentSpace(cfg.pca_dim, cfg.seed).fit([embs[n] for n in train])
-    print(f"[latent] PCA {cfg.pca_dim} dims keep {space.explained:.1%} of the variance")
+    space = LatentSpace(cfg.pca_dim, cfg.seed, cfg.whiten).fit([embs[n] for n in train])
+    print(f"[latent] PCA {cfg.pca_dim} dims (whiten={cfg.whiten}) keep {space.explained:.1%} of the variance")
     store = {}
     for n in train + test:
         _, lab = data.load_cached(cfg, n)
@@ -39,22 +39,27 @@ def step_latents(cfg, train, test):
 
 
 def step_predictor(cfg, store, train, test):
-    from .predictor import train_predictor, surprise, persistence
+    from .predictor import train_predictor, surprise, persistence, relative
     dev = get_device(cfg)
     min_len = (cfg.context or 0) + 2
-    tr = [store[n]["z"] for n in train if len(store[n]["z"]) >= min_len]
-    va = [store[n]["z"] for n in test if len(store[n]["z"]) >= min_len]
+    # validation nights come from training SUBJECTS (held out), never from test nights
+    fit_n, val_n = data.split_by_subject(train, 0.2, cfg.seed + 1)
+    tr = [store[n]["z"] for n in fit_n if len(store[n]["z"]) >= min_len]
+    va = [store[n]["z"] for n in val_n if len(store[n]["z"]) >= min_len]
+    print(f"[predictor] fit on {len(tr)} nights, early stopping on {len(va)} held-out training nights")
     model, hist = train_predictor(cfg, tr, va, dev)
     for n in train + test:
         store[n]["surprise"] = surprise(model, store[n]["z"], cfg.context, dev)
         store[n]["persistence"] = persistence(store[n]["z"])
+        store[n]["surprise_rel"] = relative(store[n]["surprise"], cfg.rel_window)
+        store[n]["persistence_rel"] = relative(store[n]["persistence"], cfg.rel_window)
     return model, hist
 
 
 def step_experiments(cfg, store, train, test):
     tr_n = {n: store[n] for n in train}
     te_n = {n: store[n] for n in test}
-    res_a = ex.experiment_a(te_n, cfg.peri_window)
+    res_a = ex.experiment_a(te_n, cfg.peri_window, cfg.major_stable)
     probe = ex.fit_probe(tr_n, cfg.seed)
     res_b = ex.experiment_b(te_n, probe, cfg.budgets, cfg.seed)
     sigma2 = ex.estimate_sigma2([store[n]["z"] for n in train])
@@ -66,18 +71,23 @@ def step_experiments(cfg, store, train, test):
 # -------------------------------------------------------------- outputs
 def summary_text(cfg, res_a, res_b, res_c, n_train, n_test):
     sa, pa = res_a["surprise"], res_a["persistence"]
+    sr, pr = res_a.get("surprise_rel", sa), res_a.get("persistence_rel", pa)
     i5 = res_b["budgets"].index(0.05) if 0.05 in res_b["budgets"] else 0
     rb = {r: v["acc"][i5] for r, v in res_b["rules"].items()}
     c = res_c["by_bits"][cfg.mdl_default_bits]
     lines = [
         f"# ASL-poc: does surprise tell what to keep and when to merge?",
         "",
-        f"Encoder: {cfg.encoder} {cfg.moment_size if cfg.encoder == 'moment' else ''} | channel {cfg.channel} | "
+        f"Encoder: {cfg.encoder} (PCA {cfg.pca_dim}, whiten={cfg.whiten}) {cfg.moment_size if cfg.encoder == 'moment' else ''} | channel {cfg.channel} | "
         f"{n_train} train / {n_test} test nights (split by subject) | context {'whole night' if cfg.context <= 0 else str(cfg.context) + ' windows'}",
         "",
         "## A. Surprise at stage changes",
         f"- AUROC stage change vs stable window: surprise {sa['auroc_all']:.3f}, persistence {pa['auroc_all']:.3f} "
         f"(0.5 = chance; {res_a['n_transitions']} changes)",
+        f"- relative scores (minus recent level): surprise {sr['auroc_all']:.3f}, persistence {pr['auroc_all']:.3f}",
+        f"- major changes only ({res_a.get('n_major', 0)}, >= {cfg.major_stable} stable windows each side): "
+        f"surprise {sa.get('auroc_major', float('nan')):.3f} / rel {sr.get('auroc_major', float('nan')):.3f}, "
+        f"persistence {pa.get('auroc_major', float('nan')):.3f} / rel {pr.get('auroc_major', float('nan')):.3f}",
         f"- Movement artifacts vs stable: surprise {sa['auroc_movement_vs_stable']:.3f}, "
         f"persistence {pa['auroc_movement_vs_stable']:.3f} (high = artifacts look surprising)",
         "",
@@ -156,6 +166,7 @@ def parse_args(argv=None):
     p.add_argument("--batch-size", type=int, default=c.batch_size)
     p.add_argument("--no-scale", action="store_true", help="do not append log amplitude to MOMENT embeddings")
     p.add_argument("--pca-dim", type=int, default=c.pca_dim)
+    p.add_argument("--whiten", action="store_true", help="whitened PCA (v1 behaviour)")
     p.add_argument("--context", type=int, default=c.context, help="0 = whole past of the night; N = last N windows")
     p.add_argument("--steps", type=int, default=c.steps)
     p.add_argument("--seed", type=int, default=c.seed)
@@ -163,7 +174,7 @@ def parse_args(argv=None):
     a = p.parse_args(argv)
     return Config(data_dir=a.data_dir, cache_dir=a.cache_dir, out_dir=a.out_dir, run_name=a.run_name,
                   n_subjects=a.n_subjects, encoder=a.encoder, moment_size=a.moment_size,
-                  batch_size=a.batch_size, add_scale=not a.no_scale, pca_dim=a.pca_dim,
+                  batch_size=a.batch_size, add_scale=not a.no_scale, pca_dim=a.pca_dim, whiten=a.whiten,
                   context=a.context, steps=a.steps, seed=a.seed, device=a.device)
 
 

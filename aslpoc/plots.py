@@ -7,6 +7,7 @@ from .data import STAGE_NAMES, SCORED_STAGES, WIN_SEC
 
 STAGE_COLORS = {0: "#e8a33d", 1: "#9ecae1", 2: "#4292c6", 3: "#08306b", 4: "#d6604d", 5: "#777777", -1: "#ffffff"}
 RULE_COLORS = {"surprise": "#d62728", "merge": "#ff7f0e", "persistence": "#9467bd",
+               "surprise_rel": "#8c1d18", "persistence_rel": "#5e3c99",
                "uniform": "#1f77b4", "random": "#7f7f7f"}
 # hypnogram drawn top-down: W, REM, N1, N2, N3 (clinical convention)
 HYP_Y = {0: 4, 4: 3, 1: 2, 2: 1, 3: 0, 5: 4.5, -1: np.nan}
@@ -27,10 +28,15 @@ def hours(n):
 def plot_training(hist, out_dir=None):
     fig, ax = plt.subplots(figsize=(6, 3.2))
     ax.plot(hist["step"], hist["train"], label="train")
-    ax.plot(hist["step"], hist["val"], label="validation (held-out nights)")
+    ax.plot(hist["step"], hist["val"], label="validation (held-out training nights)")
+    if "ref_mean" in hist:
+        ax.axhline(hist["ref_mean"], c="grey", ls="--", lw=1, label="predict the mean (trivial)")
+        ax.axhline(hist["ref_previous"], c="purple", ls=":", lw=1.2, label="predict the previous window")
+    if "best_step" in hist:
+        ax.axvline(hist["best_step"], c="k", lw=.8, alpha=.5)
     ax.set_xlabel("step"); ax.set_ylabel("prediction error (MSE)")
     ax.set_title("JEPA predictor training (no labels used)")
-    ax.legend(); ax.grid(alpha=.3)
+    ax.legend(fontsize=7); ax.grid(alpha=.3)
     _save(fig, out_dir, "0_training")
     return fig
 
@@ -72,11 +78,13 @@ def night_viewer(nid, d, segments=None):
     if len(mv):
         fig.add_trace(go.Scatter(x=h[mv], y=np.full(len(mv), 4.5), mode="markers", name="movement",
                                  marker=dict(color="grey", size=5, symbol="x")), 1, 1)
-    for k, col in (("surprise", RULE_COLORS["surprise"]), ("persistence", RULE_COLORS["persistence"])):
+    for k in [k for k in ("surprise", "persistence", "surprise_rel") if k in d]:
+        col = RULE_COLORS[k]
         s = d[k]
         z = (s - np.nanmean(s)) / (np.nanstd(s) + 1e-8)
         fig.add_trace(go.Scatter(x=h, y=z, mode="lines", name=k, line=dict(color=col, width=1),
-                                 opacity=1 if k == "surprise" else .6), 2, 1)
+                                 opacity=1 if k == "surprise_rel" else .55,
+                                 visible=True if k != "persistence" else "legendonly"), 2, 1)
     from .experiments import transitions
     for t in np.where(transitions(lab))[0]:
         fig.add_vline(x=h[t], line=dict(color="rgba(0,0,0,0.12)", width=1), row=2, col=1)
@@ -101,7 +109,7 @@ def plot_night_static(nid, d, out_dir=None):
     fig, ax = plt.subplots(2, 1, figsize=(11, 4.5), sharex=True, gridspec_kw={"height_ratios": [1, 1.3]})
     ax[0].step(h, [HYP_Y.get(int(v), np.nan) for v in lab], where="post", c="k", lw=1)
     ax[0].set_yticks(*HYP_TICKS); ax[0].set_title(f"Night {nid}: hypnogram and surprise")
-    for k in ("surprise", "persistence"):
+    for k in [k for k in ("surprise", "surprise_rel") if k in d]:
         s = d[k]
         ax[1].plot(h, (s - np.nanmean(s)) / (np.nanstd(s) + 1e-8), lw=.8, c=RULE_COLORS[k], label=k,
                    alpha=1 if k == "surprise" else .6)
@@ -116,10 +124,11 @@ def plot_night_static(nid, d, out_dir=None):
 def plot_peri_event(res_a, out_dir=None):
     off = np.array(res_a["peri_offsets"])
     fig, ax = plt.subplots(figsize=(6, 3.6))
-    for k in ("surprise", "persistence"):
+    for k in res_a.get("scores", ("surprise", "persistence")):
         m, e = np.array(res_a[k]["peri_mean"]), np.array(res_a[k]["peri_sem"])
         if len(m):
-            ax.plot(off, m, c=RULE_COLORS[k], label=k, lw=2 if k == "surprise" else 1.3)
+            ax.plot(off, m, c=RULE_COLORS[k], label=k, lw=2 if k.startswith("surprise") else 1.3,
+                    ls="-" if k.endswith("_rel") else "--")
             ax.fill_between(off, m - 1.96 * e, m + 1.96 * e, color=RULE_COLORS[k], alpha=.2)
     ax.axvline(0, c="k", ls="--", lw=1)
     ax.set_xlabel("windows from stage change (x 30 s)"); ax.set_ylabel("mean z-score")
@@ -131,20 +140,24 @@ def plot_peri_event(res_a, out_dir=None):
 
 def plot_auroc(res_a, out_dir=None):
     groups = list(res_a["surprise"]["auroc_by_type"].keys())
-    labels = ["all changes"] + groups + ["movement (artifacts)"]
-    fig, ax = plt.subplots(figsize=(8, 3.8))
-    w = 0.38
-    for j, k in enumerate(("surprise", "persistence")):
+    scores = res_a.get("scores", ("surprise", "persistence"))
+    labels = ["all changes", "major changes"] + groups + ["movement (artifacts)"]
+    fig, ax = plt.subplots(figsize=(11, 3.8))
+    w = 0.8 / len(scores)
+    for j, k in enumerate(scores):
         r = res_a[k]
-        vals = [r["auroc_all"]] + [r["auroc_by_type"][g] for g in groups] + [r["auroc_movement_vs_stable"]]
-        ax.bar(np.arange(len(labels)) + (j - .5) * w, vals, w, color=RULE_COLORS[k], label=k)
+        vals = ([r["auroc_all"], r.get("auroc_major", np.nan)] + [r["auroc_by_type"][g] for g in groups]
+                + [r["auroc_movement_vs_stable"]])
+        ax.bar(np.arange(len(labels)) + (j - (len(scores) - 1) / 2) * w, vals, w, color=RULE_COLORS[k], label=k)
     ax.axhline(0.5, c="k", ls="--", lw=1)
     ax.set_xticks(np.arange(len(labels)))
-    ax.set_xticklabels([f"{l}\n(n={res_a['surprise']['n_by_type'].get(l, '')})" if l in groups else l
-                        for l in labels], fontsize=7)
-    ax.set_ylim(0.3, 1); ax.set_ylabel("AUROC vs stable windows")
+    counts = dict(res_a["surprise"]["n_by_type"])
+    counts["major changes"] = res_a.get("n_major", "")
+    counts["all changes"] = res_a.get("n_transitions", "")
+    ax.set_xticklabels([f"{l}\n(n={counts[l]})" if l in counts else l for l in labels], fontsize=7)
+    ax.set_ylim(0.2, 1); ax.set_ylabel("AUROC vs stable windows")
     ax.set_title("Does the score single out stage changes? (0.5 = chance)")
-    ax.legend(); ax.grid(axis="y", alpha=.3)
+    ax.legend(fontsize=7, ncol=2); ax.grid(axis="y", alpha=.3)
     _save(fig, out_dir, "4_auroc")
     return fig
 

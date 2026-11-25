@@ -15,7 +15,7 @@ from sklearn.metrics import roc_auc_score, cohen_kappa_score
 
 from .data import STAGE_NAMES, SCORED_STAGES
 
-SCORES = ("surprise", "persistence")
+SCORES = ("surprise", "persistence", "surprise_rel", "persistence_rel")
 
 
 # ====================================================================== A
@@ -43,23 +43,38 @@ def _zscore(s):
     return out
 
 
-def experiment_a(nights, peri=10):
-    """nights: dict nid -> {'labels', 'surprise', 'persistence'} (test nights)."""
-    pooled = {k: [] for k in SCORES}
-    pooled_tr, pooled_stable, pooled_move = [], [], []
+def major_transitions(labels, m):
+    """Changes with at least m windows of the old stage before and m of the new stage after
+    (excludes the one-window N1/N2 flicker, which is mostly scoring noise)."""
+    lab = labels.astype(int)
+    tr = transitions(lab)
+    out = np.zeros_like(tr)
+    for t in np.where(tr)[0]:
+        if t >= m and t + m <= len(lab) and (lab[t - m:t] == lab[t - 1]).all() and (lab[t:t + m] == lab[t]).all():
+            out[t] = True
+    return out
+
+
+def experiment_a(nights, peri=10, major_stable=10):
+    """nights: dict nid -> {'labels', scores...} (test nights)."""
+    scores = [k for k in SCORES if k in next(iter(nights.values()))]
+    pooled = {k: [] for k in scores}
+    pooled_tr, pooled_stable, pooled_move, pooled_major = [], [], [], []
     types = []
-    per_night = {k: [] for k in SCORES}
-    peri_curves = {k: [] for k in SCORES}
+    per_night = {k: [] for k in scores}
+    peri_curves = {k: [] for k in scores}
 
     for nid, d in nights.items():
         lab = d["labels"].astype(int)
         tr = transitions(lab)
-        valid = np.isfinite(d["surprise"])
+        valid = np.all([np.isfinite(d[k]) for k in scores], axis=0)
         stable = valid & ~tr & np.isin(lab, SCORED_STAGES)
         stable[1:] &= lab[:-1] == lab[1:]
         move = valid & (lab == 5)
+        major = valid & major_transitions(lab, major_stable)
+        pooled_major.append(major)
         tr &= valid
-        for k in SCORES:
+        for k in scores:
             z = _zscore(d[k])
             pooled[k].append(z)
             per_night[k].append(_auc(z, tr, stable))
@@ -78,8 +93,10 @@ def experiment_a(nights, peri=10):
     tr = np.concatenate(pooled_tr)
     stable = np.concatenate(pooled_stable)
     move = np.concatenate(pooled_move)
+    major = np.concatenate(pooled_major)
     ty = np.concatenate(types)
-    res = {"n_transitions": int(tr.sum()), "n_stable": int(stable.sum()), "n_movement": int(move.sum())}
+    res = {"n_transitions": int(tr.sum()), "n_stable": int(stable.sum()), "n_movement": int(move.sum()),
+           "n_major": int(major.sum()), "scores": scores}
 
     # group transition types (directions that matter clinically)
     groups = {
@@ -90,10 +107,11 @@ def experiment_a(nights, peri=10):
         "into REM": np.array([t.endswith("->REM") for t in ty]),
         "out of REM": np.array([t.startswith("REM->") for t in ty]),
     }
-    for k in SCORES:
+    for k in scores:
         s = np.concatenate(pooled[k])
         res[k] = {
             "auroc_all": _auc(s, tr, stable),
+            "auroc_major": _auc(s, major, stable),
             "auroc_per_night_mean": float(np.nanmean(per_night[k])),
             "auroc_per_night_std": float(np.nanstd(per_night[k])),
             "auroc_movement_vs_stable": _auc(s, move, stable),
@@ -117,7 +135,7 @@ def fit_probe(train_nights, seed=0):
     return clf
 
 
-B_RULES = ("merge", "surprise", "persistence", "uniform", "random")
+B_RULES = ("merge", "surprise", "surprise_rel", "persistence_rel", "uniform", "random")
 
 
 def peak_cuts(score, k):
