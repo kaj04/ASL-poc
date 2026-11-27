@@ -134,6 +134,7 @@ def make_figures(cfg, store, test, hist, res_a, res_b, res_c, out):
     plots.plot_peri_event(res_a, out)
     plots.plot_auroc(res_a, out)
     plots.plot_retention(res_b, out)
+    plots.plot_retention_expose(res_b, out)
     plots.plot_segmentation(test[0], store[test[0]], np.array(res_c["segments"][test[0]]), out)
     plots.plot_mdl_precision(res_c, out)
     plots.plot_growth(res_c, out)

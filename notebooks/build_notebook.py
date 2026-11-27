@@ -140,7 +140,8 @@ and we compare the reconstructed night with the expert hypnogram.
 code("""
 probe = ex.fit_probe({n: store[n] for n in train}, cfg.seed)
 res_b = ex.experiment_b(te, probe, cfg.budgets, cfg.seed)
-plots.plot_retention(res_b, OUT);
+plots.plot_retention(res_b, OUT)
+plots.plot_retention_expose(res_b, OUT);  # clean version for the exposé (saved as 5_retention_expose.png)
 """)
 
 md("""

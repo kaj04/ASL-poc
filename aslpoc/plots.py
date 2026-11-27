@@ -180,6 +180,36 @@ def plot_retention(res_b, out_dir=None):
     return fig
 
 
+EXPOSE_LABELS = {
+    "merge": "merge what surprises the memory least",
+    "surprise": "cut at peaks of predictive surprise",
+    "uniform": "uniform slots",
+    "random": "random cuts",
+}
+
+
+def plot_retention_expose(res_b, out_dir=None):
+    """Clean version for the exposé: four rules with readable names, accuracy and kappa."""
+    b = np.array(res_b["budgets"]) * 100
+    fig, ax = plt.subplots(1, 2, figsize=(11, 3.6))
+    for r, name in EXPOSE_LABELS.items():
+        if r not in res_b["rules"]:
+            continue
+        v = res_b["rules"][r]
+        kw = dict(c=RULE_COLORS[r], lw=2.2 if r == "merge" else 1.4, ms=5)
+        ax[0].plot(b, v["acc"], "o-", label=name, **kw)
+        ax[1].plot(b, v["kappa"], "o-", label=name, **kw)
+    ax[0].axhline(res_b["full_probe_acc"], c="k", ls="--", lw=1, label="keep every window")
+    for a, t in zip(ax, ("accuracy", "Cohen's kappa")):
+        a.set_xscale("log"); a.set_xticks(b); a.set_xticklabels([f"{x:g}%" for x in b])
+        a.set_xlabel("memory size (slots, % of the 30 s windows)"); a.set_ylabel(t); a.grid(alpha=.3)
+    ax[0].set_title("Reading the night from a small memory")
+    ax[1].set_title("Same, chance-corrected")
+    ax[0].legend(fontsize=8, loc="lower right")
+    _save(fig, out_dir, "5_retention_expose")
+    return fig
+
+
 # ------------------------------------------------------------------ C
 def plot_segmentation(nid, d, starts, out_dir=None):
     lab = d["labels"].astype(int)
