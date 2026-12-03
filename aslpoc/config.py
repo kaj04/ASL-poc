@@ -30,7 +30,7 @@ class Config:
 
     # latent space for prediction
     pca_dim: int = 32                    # PCA, fitted on training nights only
-    whiten: bool = False                 # whitening gives noise dims the same weight as signal dims (v1 problem)
+    whiten: bool = False                 # whitening gives noise dims the same weight as signal dims
 
     # JEPA-style predictor
     context: int = 0                     # 0 = whole past of the night; N > 0 = last N windows only (60 = 30 min)

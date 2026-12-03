@@ -15,17 +15,17 @@ def code(text):
 
 
 md("""
-# ASL proof of concept: does surprise tell a memory what to keep and when to merge?
+# ASL proof of concept: what should a time-series memory keep?
 
 **Data:** Sleep-EDF (sleep-cassette), one EEG channel (Fpz-Cz, 100 Hz), cut into 30 s windows scored by experts.
-**Pipeline:** frozen MOMENT encoder -> one latent per window -> small JEPA-style predictor (trained without labels) -> **surprise** = distance between predicted and actual latent.
+**Pipeline:** frozen MOMENT encoder -> one latent per window -> small JEPA-style predictor (trained without labels) -> **predictive surprise** = distance between predicted and actual latent.
 
-* **A.** Does surprise peak where the sleep stage changes?
-* **B.** With a memory budget of k% of the windows, does keeping the most surprising ones preserve more of the night?
+* **A.** Does predictive surprise peak where the sleep stage changes, or on artifacts?
+* **B.** With a memory of k% of the windows, which rule keeps most of the night: merging what the memory already describes, cutting at surprise peaks, uniform or random?
 * **C.** When to merge: minimum-description-length merging. Do merge boundaries match stage changes?
 
-**Before running:** Settings -> Internet **on**, Accelerator **GPU T4 x2**, and a Kaggle secret named `GITHUB_TOKEN`
-(read-only token for the private repo). To get new code, just re-run the first cell.
+**Before running:** Settings -> Internet **on**, Accelerator **GPU T4 x2**, then *Run all*.
+A Kaggle secret named `GITHUB_TOKEN` (read-only) is needed only while the repository is private.
 """)
 
 code("""
@@ -33,19 +33,24 @@ code("""
 import os, subprocess, sys, importlib
 REPO = "kaj04/ASL-poc"
 DIR = "/kaggle/working/ASL-poc"
-from kaggle_secrets import UserSecretsClient
-token = UserSecretsClient().get_secret("GITHUB_TOKEN")
-auth_url = f"https://x-access-token:{token}@github.com/{REPO}.git"
+try:  # a token is needed only while the repository is private
+    from kaggle_secrets import UserSecretsClient
+    token = UserSecretsClient().get_secret("GITHUB_TOKEN")
+except Exception:
+    token = ""
+auth_url = f"https://x-access-token:{token}@github.com/{REPO}.git" if token else f"https://github.com/{REPO}.git"
 
 def git(*args):
     r = subprocess.run(["git", *args], capture_output=True, text=True)
-    msg = (r.stdout + r.stderr).replace(token, "***").strip()
+    msg = (r.stdout + r.stderr).strip()
+    if token:
+        msg = msg.replace(token, "***")
     print(msg)
     if r.returncode:
         hint = ""
         if "not found" in msg or "Authentication" in msg or "403" in msg:
-            hint = ("\\nToken problem: fine-grained token with access to kaj04/ASL-poc only, "
-                    "Contents = Read-only, secret named GITHUB_TOKEN and enabled for this notebook.")
+            hint = ("\\nPrivate repository: add a fine-grained token with read-only Contents access "
+                    "as a Kaggle secret named GITHUB_TOKEN and enable it for this notebook.")
         elif "resolve host" in msg:
             hint = "\\nNo internet: Settings -> Internet on (the session restarts)."
         raise RuntimeError("git failed: " + msg.splitlines()[-1] + hint)
@@ -80,10 +85,10 @@ cfg = Config(
     data_dir="/tmp/sleep-edf",           # raw EDF files (not saved with the notebook)
     cache_dir="/kaggle/working/cache",   # windows + embeddings, reused across runs in this session
     out_dir="/kaggle/working/results",
-    run_name="poc_v2",                   # change it for every new run (results are published per run_name)
+    run_name="poc",                      # results go to /kaggle/working/results/<run_name>
     n_subjects=20,                       # 20 subjects ~ 39 nights
     moment_size="large",                 # small | base | large
-    context=0,                           # predictor sees the whole past of the night (60 = last 30 min only)
+    context=0,                           # whole past of the night; 60 = last 30 min (second run in the README)
     steps=2000,
 )
 OUT = os.path.join(cfg.out_dir, cfg.run_name)
@@ -173,40 +178,6 @@ for n in test:
 plots.night_viewer(NIGHT, store[NIGHT], segments=res_c["segments"][NIGHT]).write_html(f"{OUT}/night_viewer_{NIGHT}.html")
 print(text)
 print("saved in", out)
-""")
-
-md("""
-## Publish results to GitHub (branch `results`)
-Copies this run's folder to `runs/<run_name>/` on the `results` branch, so it can be analysed without copy-paste.
-Needs the token with **Contents: Read and write** (still limited to this repository).
-""")
-code("""
-import shutil
-RES = "/kaggle/working/ASL-poc-results"
-if os.path.isdir(RES) and not os.path.isdir(f"{RES}/.git"):
-    shutil.rmtree(RES)
-if os.path.isdir(f"{RES}/.git"):
-    git("-C", RES, "fetch", auth_url, "results")
-    git("-C", RES, "reset", "--hard", "FETCH_HEAD")
-else:
-    r = subprocess.run(["git", "clone", "--branch", "results", "--single-branch", auth_url, RES],
-                       capture_output=True, text=True)
-    if r.returncode:  # first time: create the results branch
-        shutil.rmtree(RES, ignore_errors=True)
-        git("clone", auth_url, RES)
-        git("-C", RES, "checkout", "--orphan", "results")
-        git("-C", RES, "rm", "-rf", "-q", ".")
-    git("-C", RES, "remote", "set-url", "origin", f"https://github.com/{REPO}.git")  # token not stored
-
-dst = f"{RES}/runs/{cfg.run_name}"
-shutil.rmtree(dst, ignore_errors=True)
-shutil.copytree(OUT, dst)
-git("-C", RES, "add", "-A")
-code_commit = subprocess.run(["git", "-C", DIR, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
-git("-C", RES, "-c", "user.name=kaggle-run", "-c", "user.email=kaggle-run@users.noreply.github.com",
-    "commit", "-q", "--allow-empty", "-m", f"results {cfg.run_name} (code {code_commit})")
-git("-C", RES, "push", auth_url, "HEAD:results")
-print(f"published runs/{cfg.run_name} on branch 'results'")
 """)
 
 nb = {"cells": cells, "metadata": {"kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},

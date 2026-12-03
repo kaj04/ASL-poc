@@ -1,6 +1,6 @@
 """End-to-end pipeline. Usable from the CLI or step by step from the notebook.
 
-    python -m aslpoc.run --n-subjects 20 --moment-size large --steps 3000
+    python -m aslpoc.run --n-subjects 20 --moment-size large
 """
 import argparse
 import json
@@ -167,7 +167,7 @@ def parse_args(argv=None):
     p.add_argument("--batch-size", type=int, default=c.batch_size)
     p.add_argument("--no-scale", action="store_true", help="do not append log amplitude to MOMENT embeddings")
     p.add_argument("--pca-dim", type=int, default=c.pca_dim)
-    p.add_argument("--whiten", action="store_true", help="whitened PCA (v1 behaviour)")
+    p.add_argument("--whiten", action="store_true", help="whitened PCA (gives noise dims the same weight as signal dims; not used for the results)")
     p.add_argument("--context", type=int, default=c.context, help="0 = whole past of the night; N = last N windows")
     p.add_argument("--steps", type=int, default=c.steps)
     p.add_argument("--seed", type=int, default=c.seed)
